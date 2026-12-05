@@ -252,7 +252,7 @@ Resources:
           Fn::Base64: !Sub |
             #!/bin/bash -xe
 
-            dnf install -y nodejs npm unzip awscli-2
+            dnf install -y nodejs22 nodejs22-npm unzip awscli-2
 
             mkdir -p /opt/app
 
