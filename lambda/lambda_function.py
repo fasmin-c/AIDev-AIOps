@@ -6,7 +6,12 @@ from datetime import datetime, timedelta, timezone
 import boto3
 
 
-REGION = os.environ.get("AWS_REGION") or os.environ["AWS_DEFAULT_REGION"]
+# AWS configuration
+REGION = (
+    os.environ.get("AWS_REGION")
+    or os.environ.get("AWS_DEFAULT_REGION")
+    or boto3.Session().region_name
+)
 
 MODEL_ID = os.environ["BEDROCK_MODEL_ID"]
 REPORT_TOPIC = os.environ["AIOPS_NOTIFICATION_TOPIC_ARN"]
@@ -15,7 +20,10 @@ ASG_NAME = os.environ["ASG_NAME"]
 ALB_DIM = os.environ["ALB_DIM"]
 TARGET_GROUP_DIM = os.environ["TARGET_GROUP_DIM"]
 
+
+# AWS clients
 cloudwatch = boto3.client("cloudwatch", region_name=REGION)
+autoscaling = boto3.client("autoscaling", region_name=REGION)
 bedrock = boto3.client("bedrock-runtime", region_name=REGION)
 sns = boto3.client("sns", region_name=REGION)
 
@@ -41,31 +49,57 @@ def get_metric(namespace, metric_name, dimensions, statistic):
         key=lambda point: point["Timestamp"]
     )
 
-    results = []
-
-    for point in datapoints:
-        results.append({
+    return [
+        {
             "time": point["Timestamp"].isoformat(),
             "value": round(point[statistic], 3)
+        }
+        for point in datapoints
+    ]
+
+
+def get_cpu_metrics():
+    """Collect CPU metrics for instances in the Auto Scaling group."""
+
+    response = autoscaling.describe_auto_scaling_groups(
+        AutoScalingGroupNames=[ASG_NAME]
+    )
+
+    groups = response.get("AutoScalingGroups", [])
+
+    if not groups:
+        return []
+
+    instances = groups[0].get("Instances", [])
+    cpu_results = []
+
+    for instance in instances:
+        instance_id = instance["InstanceId"]
+
+        metrics = get_metric(
+            namespace="AWS/EC2",
+            metric_name="CPUUtilization",
+            dimensions=[
+                {
+                    "Name": "InstanceId",
+                    "Value": instance_id
+                }
+            ],
+            statistic="Average"
+        )
+
+        cpu_results.append({
+            "instance_id": instance_id,
+            "metrics": metrics
         })
 
-    return results
+    return cpu_results
 
 
 def collect_metrics():
     """Collect CPU, response time, and HTTP 5XX metrics."""
 
-    cpu = get_metric(
-        namespace="AWS/EC2",
-        metric_name="CPUUtilization",
-        dimensions=[
-            {
-                "Name": "AutoScalingGroupName",
-                "Value": ASG_NAME
-            }
-        ],
-        statistic="Average"
-    )
+    cpu = get_cpu_metrics()
 
     response_time = get_metric(
         namespace="AWS/ApplicationELB",
@@ -101,14 +135,14 @@ def collect_metrics():
 
     return {
         "period": "Last 30 minutes",
-        "cpu_percent": cpu,
+        "cpu_percent_by_instance": cpu,
         "response_time_seconds": response_time,
         "http_5xx_count": http_5xx
     }
 
 
 def get_alarm_details(event):
-    """Read the CloudWatch alarm information from the SNS event."""
+    """Read CloudWatch alarm information from the SNS event."""
 
     records = event.get("Records", [])
 
@@ -124,7 +158,7 @@ def get_alarm_details(event):
 
 
 def analyze_with_bedrock(alarm, metrics):
-    """Ask Bedrock to diagnose the alarm using the collected metrics."""
+    """Ask Bedrock to diagnose the alarm using collected metrics."""
 
     with open("/var/task/prompt.md", "r", encoding="utf-8") as file:
         prompt = file.read()
@@ -164,7 +198,7 @@ def analyze_with_bedrock(alarm, metrics):
 
 
 def handler(event, context):
-    """Process an alarm, collect metrics, and email the AI report."""
+    """Process an alarm, collect metrics, and send the AI report."""
 
     print("AIDev-AIOps monitoring started")
 
@@ -172,7 +206,10 @@ def handler(event, context):
 
     if alarm.get("NewStateValue") not in (None, "ALARM"):
         print("Alarm is not in ALARM state. Skipping.")
-        return {"statusCode": 200, "body": "No active alarm"}
+        return {
+            "statusCode": 200,
+            "body": "No active alarm"
+        }
 
     metrics = collect_metrics()
 
@@ -181,8 +218,10 @@ def handler(event, context):
 
     try:
         diagnosis = analyze_with_bedrock(alarm, metrics)
+
     except Exception as error:
         print(f"Bedrock analysis failed: {error}")
+
         diagnosis = (
             "AI diagnosis could not be completed.\n\n"
             f"Error: {error}\n\n"
