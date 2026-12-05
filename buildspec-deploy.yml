@@ -1,0 +1,52 @@
+
+version: 0.2
+
+phases:
+  install:
+    runtime-versions:
+      nodejs: 20
+      python: 3.11
+    commands:
+      - echo "Installing application dependencies"
+      - cd app && npm ci --omit=dev && cd ..
+
+  build:
+    commands:
+      - |
+        set -euo pipefail
+
+        echo "Preparing deployment packages"
+
+        APP_S3_KEY="application-${CODEBUILD_BUILD_NUMBER}.zip"
+        LAMBDA_S3_KEY="lambda-${CODEBUILD_BUILD_NUMBER}.zip"
+
+        echo "Packaging Node.js application"
+        zip -r "$APP_S3_KEY" app \
+          -x "app/node_modules/*"
+
+        echo "Packaging AIOps Lambda function"
+        cd lambda
+        zip -r "../$LAMBDA_S3_KEY" lambda_function.py prompt.md
+        cd ..
+
+        echo "Uploading application package"
+        aws s3 cp "$APP_S3_KEY" \
+          "s3://${ARTIFACT_BUCKET}/${APP_S3_KEY}"
+
+        echo "Uploading Lambda package"
+        aws s3 cp "$LAMBDA_S3_KEY" \
+          "s3://${ARTIFACT_BUCKET}/${LAMBDA_S3_KEY}"
+
+        echo "Deploying infrastructure using CloudFormation"
+
+        aws cloudformation deploy \
+          --template-file infrastructure/main.yaml \
+          --stack-name "$STACK_NAME" \
+          --capabilities CAPABILITY_IAM \
+          --parameter-overrides \
+            ArtifactBucket="$ARTIFACT_BUCKET" \
+            ApplicationS3Key="$APP_S3_KEY" \
+            LambdaS3Key="$LAMBDA_S3_KEY" \
+            AlertEmail="$ALERT_EMAIL"
+
+        echo "Deployment completed successfully"

@@ -1,0 +1,28 @@
+
+version: 0.2
+
+env:
+  variables:
+    AWS_REGION: "us-east-1"
+    BEDROCK_MODEL_ID: "amazon.nova-lite-v1:0"
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+      nodejs: 20
+    commands:
+      - echo "Installing Python dependencies"
+      - pip install -r requirements.txt
+      - echo "Checking Node.js application dependencies"
+      - cd app && npm ci && cd ..
+
+  build:
+    commands:
+      - echo "Starting AI Coding Agent review"
+      - python scripts/review.py
+
+artifacts:
+  files:
+    - review-report.md
+  discard-paths: no

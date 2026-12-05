@@ -1,0 +1,590 @@
+
+AWSTemplateFormatVersion: "2010-09-09"
+
+Description: >
+  AIDev-AIOps - AI-assisted application deployment and monitoring
+  using ALB, EC2 Auto Scaling, CloudWatch, Lambda, Bedrock and SNS.
+
+Parameters:
+
+  ArtifactBucket:
+    Type: String
+    Description: Existing S3 bucket for application and Lambda ZIP files
+
+  ApplicationS3Key:
+    Type: String
+    Description: S3 object key for the application ZIP
+
+  LambdaS3Key:
+    Type: String
+    Description: S3 object key for the Lambda ZIP
+
+  AlertEmail:
+    Type: String
+    Description: Email address for CloudWatch alerts and AI reports
+    AllowedPattern: '^[^@]+@[^@]+\.[^@]+$'
+    ConstraintDescription: Enter a valid email address.
+
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues:
+      - t3.micro
+      - t3.small
+
+  MaxSize:
+    Type: Number
+    Default: 2
+    MinValue: 1
+    MaxValue: 4
+
+  ModelId:
+    Type: String
+    Default: amazon.nova-lite-v1:0
+
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+
+Resources:
+
+  # --------------------------------------------------
+  # 1. NETWORK
+  # --------------------------------------------------
+
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: AIDev-AIOps-VPC
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: AIDev-Public-Subnet-A
+
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: AIDev-Public-Subnet-B
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  RouteAssociationA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  RouteAssociationB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+
+  # --------------------------------------------------
+  # 2. SECURITY GROUPS
+  # --------------------------------------------------
+
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow HTTP traffic to the load balancer
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow application traffic only from ALB
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3000
+          ToPort: 3000
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+
+
+  # --------------------------------------------------
+  # 3. EC2 IAM ROLE
+  # --------------------------------------------------
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReadApplicationArtifact
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:s3:::${Bucket}/${ObjectKey}"
+                  - Bucket: !Ref ArtifactBucket
+                    ObjectKey: !Ref ApplicationS3Key
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref InstanceRole
+
+
+  # --------------------------------------------------
+  # 4. APPLICATION LOAD BALANCER
+  # --------------------------------------------------
+
+  Alb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: AIDev-AIOps-ALB
+      Type: application
+      Scheme: internet-facing
+      Subnets:
+        - !Ref SubnetA
+        - !Ref SubnetB
+      SecurityGroups:
+        - !Ref AlbSecurityGroup
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref Vpc
+      Protocol: HTTP
+      Port: 3000
+      TargetType: instance
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: "200"
+
+  AlbListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref Alb
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+
+  # --------------------------------------------------
+  # 5. EC2 LAUNCH TEMPLATE
+  # --------------------------------------------------
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref InstanceType
+
+        IamInstanceProfile:
+          Arn: !GetAtt InstanceProfile.Arn
+
+        SecurityGroupIds:
+          - !Ref InstanceSecurityGroup
+
+        Monitoring:
+          Enabled: true
+
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash -xe
+
+            dnf install -y nodejs npm unzip awscli-2
+
+            mkdir -p /opt/app
+
+            aws s3 cp \
+              s3://${ArtifactBucket}/${ApplicationS3Key} \
+              /tmp/application.zip
+
+            unzip -o /tmp/application.zip -d /opt/app
+
+            cd /opt/app/app
+
+            npm ci --omit=dev
+
+            cat > /etc/systemd/system/aidev.service <<'EOF'
+            [Unit]
+            Description=AIDev-AIOps Welcome Application
+            After=network.target
+
+            [Service]
+            Type=simple
+            WorkingDirectory=/opt/app/app
+            ExecStart=/usr/bin/node /opt/app/app/server.js
+            Restart=always
+            RestartSec=5
+            User=root
+
+            [Install]
+            WantedBy=multi-user.target
+            EOF
+
+            systemctl daemon-reload
+            systemctl enable aidev
+            systemctl start aidev
+
+
+  # --------------------------------------------------
+  # 6. AUTO SCALING GROUP
+  # --------------------------------------------------
+
+  Asg:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn:
+      - RouteAssociationA
+      - RouteAssociationB
+    UpdatePolicy:
+      AutoScalingRollingUpdate:
+        MinInstancesInService: 1
+        MaxBatchSize: 1
+        PauseTime: PT2M
+        WaitOnResourceSignals: false
+    Properties:
+      MinSize: "1"
+      MaxSize: !Ref MaxSize
+      DesiredCapacity: "1"
+
+      VPCZoneIdentifier:
+        - !Ref SubnetA
+        - !Ref SubnetB
+
+      TargetGroupARNs:
+        - !Ref TargetGroup
+
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 300
+
+      MetricsCollection:
+        - Granularity: 1Minute
+
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+
+      Tags:
+        - Key: Name
+          Value: AIDev-AIOps-WebServer
+          PropagateAtLaunch: true
+
+
+  # --------------------------------------------------
+  # 7. STANDARD AUTO SCALING POLICY
+  # --------------------------------------------------
+
+  CpuScaling:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref Asg
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 50
+
+
+  # --------------------------------------------------
+  # 8. SNS NOTIFICATION TOPICS
+  # --------------------------------------------------
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: AIDev-AIOps CloudWatch Alerts
+
+  ReportTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: AIDev-AIOps AI Diagnosis Reports
+
+  AlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+      TopicArn: !Ref AlarmTopic
+
+  ReportEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+      TopicArn: !Ref ReportTopic
+
+
+  # --------------------------------------------------
+  # 9. LAMBDA IAM ROLE
+  # --------------------------------------------------
+
+  AiopsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+      Policies:
+        - PolicyName: AIDevAIOpsMonitoringAndBedrock
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+
+              - Effect: Allow
+                Action:
+                  - cloudwatch:GetMetricStatistics
+                Resource: "*"
+
+              - Effect: Allow
+                Action:
+                  - autoscaling:DescribeAutoScalingGroups
+                Resource: "*"
+
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${ModelId}
+
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource:
+                  - !Ref ReportTopic
+
+
+  # --------------------------------------------------
+  # 10. AIOPS LAMBDA FUNCTION
+  # --------------------------------------------------
+
+  AiopsFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: AIDev-AIOps-Diagnosis-Agent
+      Runtime: python3.12
+      Handler: lambda_function.handler
+      Role: !GetAtt AiopsRole.Arn
+      Timeout: 60
+      MemorySize: 256
+
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Ref LambdaS3Key
+
+      Environment:
+        Variables:
+          BEDROCK_MODEL_ID: !Ref ModelId
+          AIOPS_NOTIFICATION_TOPIC_ARN: !Ref ReportTopic
+          ASG_NAME: !Ref Asg
+          ALB_DIM: !GetAtt Alb.LoadBalancerFullName
+          TARGET_GROUP_DIM: !GetAtt TargetGroup.TargetGroupFullName
+
+
+  # --------------------------------------------------
+  # 11. CONNECT SNS TO LAMBDA
+  # --------------------------------------------------
+
+  AiopsPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt AiopsFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: sns.amazonaws.com
+      SourceArn: !Ref AlarmTopic
+
+  AiopsSubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: AiopsPermission
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: lambda
+      Endpoint: !GetAtt AiopsFunction.Arn
+
+
+  # --------------------------------------------------
+  # 12. CLOUDWATCH CPU ALARM
+  # --------------------------------------------------
+
+  HighCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: AIDev-AIOps-High-CPU
+      AlarmDescription: Auto Scaling Group average CPU exceeds 70 percent
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: AutoScalingGroupName
+          Value: !Ref Asg
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 70
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmTopic
+
+
+  # --------------------------------------------------
+  # 13. CLOUDWATCH APPLICATION HTTP 5XX ALARM
+  # --------------------------------------------------
+
+  Errors5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: AIDev-AIOps-Target-5XX
+      AlarmDescription: Application target servers are returning HTTP 5XX errors
+      Namespace: AWS/ApplicationELB
+      MetricName: HTTPCode_Target_5XX_Count
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt Alb.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt TargetGroup.TargetGroupFullName
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmTopic
+
+
+  # --------------------------------------------------
+  # 14. CLOUDWATCH RESPONSE TIME ALARM
+  # --------------------------------------------------
+
+  HighResponseTimeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: AIDev-AIOps-High-Response-Time
+      AlarmDescription: Average application response time exceeds 2 seconds
+      Namespace: AWS/ApplicationELB
+      MetricName: TargetResponseTime
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt Alb.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt TargetGroup.TargetGroupFullName
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 2
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmTopic
+
+
+  # --------------------------------------------------
+  # 15. OUTPUTS
+  # --------------------------------------------------
+
+Outputs:
+
+  AppUrl:
+    Description: URL of the AIDev-AIOps Welcome application
+    Value: !Sub http://${Alb.DNSName}
+
+  LoadBalancerDNS:
+    Description: Application Load Balancer DNS name
+    Value: !GetAtt Alb.DNSName
+
+  ArtifactBucketName:
+    Description: S3 bucket containing deployment packages
+    Value: !Ref ArtifactBucket
+
+  AutoScalingGroupName:
+    Description: EC2 Auto Scaling Group
+    Value: !Ref Asg
+
+  TargetGroupARN:
+    Description: Application target group ARN
+    Value: !Ref TargetGroup
+
+  AlarmTopicARN:
+    Description: SNS topic for CloudWatch alerts
+    Value: !Ref AlarmTopic
+
+  ReportTopicARN:
+    Description: SNS topic for AI diagnosis reports
+    Value: !Ref ReportTopic
+
+  LambdaFunctionName:
+    Description: AIOps Lambda function name
+    Value: !Ref AiopsFunction
+
+  VpcId:
+    Description: Project VPC ID
+    Value: !Ref Vpc
