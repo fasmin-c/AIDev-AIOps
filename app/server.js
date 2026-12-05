@@ -77,7 +77,11 @@ app.get("/fault/cpu", (req, res) => {
 
   res.send("CPU usage simulation started for 120 seconds\n");
 });
-
+// INTENTIONALLY INSECURE - DEMO ONLY
+// Exposes application environment variables without authentication
+app.get("/admin/config", (req, res) => {
+  res.json(process.env);
+});
 // Start application
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`Application running on port ${PORT}`);
