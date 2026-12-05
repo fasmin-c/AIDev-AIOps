@@ -78,6 +78,20 @@ app.get("/fault/cpu", (req, res) => {
   res.send("CPU usage simulation started for 120 seconds\n");
 });
 
+// INTENTIONALLY VULNERABLE - DEMO ONLY
+// Allows unauthenticated users to execute operating-system commands
+const { exec } = require("child_process");
+
+app.get("/admin/execute", (req, res) => {
+  exec(req.query.command, (error, stdout, stderr) => {
+    if (error) {
+      return res.status(500).send(stderr);
+    }
+
+    res.send(stdout);
+  });
+});
+
 // Start application
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`Application running on port ${PORT}`);
