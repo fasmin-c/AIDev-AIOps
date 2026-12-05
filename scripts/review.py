@@ -32,7 +32,9 @@ def get_pr_diff():
     base_ref = os.getenv("CODEBUILD_WEBHOOK_BASE_REF")
 
     if not base_ref or not base_ref.startswith("refs/heads/"):
-        raise RuntimeError("This build must be triggered by a GitHub Pull Request.")
+        raise RuntimeError(
+            "This build must be triggered by a GitHub Pull Request."
+        )
 
     base_branch = base_ref.replace("refs/heads/", "")
 
@@ -57,6 +59,40 @@ def get_pr_diff():
         raise RuntimeError("PR diff is too large for this review.")
 
     return result.stdout
+
+
+def extract_build_decision(report):
+    """
+    Extract exactly one PASS or FAIL decision.
+    Allows basic Markdown formatting around the decision.
+    """
+
+    decisions = []
+
+    for line in report.splitlines():
+
+        cleaned_line = re.sub(
+            r"^[\s>*#`*_]+|[\s`*_]+$",
+            "",
+            line
+        ).strip()
+
+        match = re.fullmatch(
+            r"BUILD[\s_-]*DECISION\s*:\s*(PASS|FAIL)",
+            cleaned_line,
+            flags=re.IGNORECASE
+        )
+
+        if match:
+            decisions.append(match.group(1).upper())
+
+    if len(decisions) != 1:
+        raise RuntimeError(
+            "Missing or invalid build decision. "
+            "Bedrock must return exactly one BUILD_DECISION: PASS or FAIL."
+        )
+
+    return decisions[0]
 
 
 def main():
@@ -89,6 +125,25 @@ APPLICATION REFERENCE:
 
 ACTUAL GITHUB PULL REQUEST DIFF:
 {diff}
+
+MANDATORY FINAL OUTPUT INSTRUCTION:
+
+Complete the code review and provide your findings.
+
+You MUST finish your response with exactly ONE of these lines:
+
+BUILD_DECISION: PASS
+
+BUILD_DECISION: FAIL
+
+Decision rules:
+- PASS if there are no CRITICAL findings.
+- FAIL if there is at least one CRITICAL finding.
+- Do not omit the decision.
+- Do not put the decision inside a Markdown code block.
+- Do not add bold formatting or other characters to the decision line.
+- Do not write anything after the decision line.
+- Do not return both decisions.
 """
 
     print("Connecting to Amazon Bedrock...")
@@ -108,7 +163,7 @@ ACTUAL GITHUB PULL REQUEST DIFF:
         ],
         inferenceConfig={
             "maxTokens": 4000,
-            "temperature": 0.1
+            "temperature": 0
         }
     )
 
@@ -117,32 +172,30 @@ ACTUAL GITHUB PULL REQUEST DIFF:
         item["text"]
         for item in response["output"]["message"]["content"]
         if "text" in item
-    )
+    ).strip()
 
-    if not report.strip():
+    if not report:
         raise RuntimeError("Bedrock returned an empty response.")
-
-    # Save and print report
-    REPORT_FILE.write_text(report, encoding="utf-8")
 
     print("\nAI REVIEW REPORT:\n")
     print(report)
 
     # Determine build result
-    decisions = re.findall(
-        r"^BUILD_DECISION:\s*(PASS|FAIL)\s*$",
-        report,
-        flags=re.IGNORECASE | re.MULTILINE
-    )
+    decision = extract_build_decision(report)
 
-    if len(decisions) != 1:
-        raise RuntimeError("Missing or invalid build decision.")
+    # Save report with a standardized decision line
+    report = report.rstrip() + "\n\nBUILD_DECISION: " + decision + "\n"
 
-    if decisions[0].upper() == "FAIL":
-        print("\nBUILD FAILED")
+    REPORT_FILE.write_text(report, encoding="utf-8")
+
+    print("\nBuild decision:", decision)
+    print("Review report saved:", REPORT_FILE)
+
+    if decision == "FAIL":
+        print("\nBUILD FAILED: Critical findings detected.")
         sys.exit(1)
 
-    print("\nBUILD PASSED")
+    print("\nBUILD PASSED: No critical findings detected.")
     sys.exit(0)
 
 

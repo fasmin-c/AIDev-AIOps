@@ -110,3 +110,20 @@ Do not expose credentials, secrets, or sensitive information in the report.
 The AI agent must not deploy changes automatically.
 
 A human must review and approve the GitHub Pull Request before deployment.
+## Mandatory Final Build Decision
+
+You MUST finish your review with exactly one of these lines:
+
+BUILD_DECISION: PASS
+
+OR
+
+BUILD_DECISION: FAIL
+
+Rules:
+- Use PASS if there are no CRITICAL findings.
+- Use FAIL if there is at least one CRITICAL finding.
+- Do not omit this line.
+- Do not change the spelling or format.
+- Do not put the decision inside a Markdown code block.
+- Do not write any additional text after the decision line.

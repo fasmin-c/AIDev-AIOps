@@ -5,7 +5,7 @@ const PORT = process.env.PORT || 3000;
 
 // Main Welcome page
 app.get("/", (req, res) => {
-  res.send("Hello from the AIOPS demo \n");
+  res.send("Hello from the AIOps AI Code Review Demo!\n");
 });
 
 // Health check
