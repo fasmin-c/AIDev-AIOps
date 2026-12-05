@@ -1,4 +1,3 @@
-
 AWSTemplateFormatVersion: "2010-09-09"
 
 Description: >
@@ -6,7 +5,6 @@ Description: >
   using ALB, EC2 Auto Scaling, CloudWatch, Lambda, Bedrock and SNS.
 
 Parameters:
-
   ArtifactBucket:
     Type: String
     Description: Existing S3 bucket for application and Lambda ZIP files
@@ -45,7 +43,6 @@ Parameters:
   LatestAmiId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
-
 
 Resources:
 
@@ -119,7 +116,6 @@ Resources:
       SubnetId: !Ref SubnetB
       RouteTableId: !Ref PublicRouteTable
 
-
   # --------------------------------------------------
   # 2. SECURITY GROUPS
   # --------------------------------------------------
@@ -145,7 +141,6 @@ Resources:
           FromPort: 3000
           ToPort: 3000
           SourceSecurityGroupId: !Ref AlbSecurityGroup
-
 
   # --------------------------------------------------
   # 3. EC2 IAM ROLE
@@ -179,7 +174,6 @@ Resources:
     Properties:
       Roles:
         - !Ref InstanceRole
-
 
   # --------------------------------------------------
   # 4. APPLICATION LOAD BALANCER
@@ -222,7 +216,6 @@ Resources:
       DefaultActions:
         - Type: forward
           TargetGroupArn: !Ref TargetGroup
-
 
   # --------------------------------------------------
   # 5. EC2 LAUNCH TEMPLATE
@@ -274,6 +267,7 @@ Resources:
             [Service]
             Type=simple
             WorkingDirectory=/opt/app/app
+            Environment=ALARM_TEST_URL=http://${Alb.DNSName}
             ExecStart=/usr/bin/node /opt/app/app/server.js
             Restart=always
             RestartSec=5
@@ -286,7 +280,6 @@ Resources:
             systemctl daemon-reload
             systemctl enable aidev
             systemctl start aidev
-
 
   # --------------------------------------------------
   # 6. AUTO SCALING GROUP
@@ -307,29 +300,22 @@ Resources:
       MinSize: "1"
       MaxSize: !Ref MaxSize
       DesiredCapacity: "1"
-
       VPCZoneIdentifier:
         - !Ref SubnetA
         - !Ref SubnetB
-
       TargetGroupARNs:
         - !Ref TargetGroup
-
       HealthCheckType: ELB
       HealthCheckGracePeriod: 300
-
       MetricsCollection:
         - Granularity: 1Minute
-
       LaunchTemplate:
         LaunchTemplateId: !Ref LaunchTemplate
         Version: !GetAtt LaunchTemplate.LatestVersionNumber
-
       Tags:
         - Key: Name
           Value: AIDev-AIOps-WebServer
           PropagateAtLaunch: true
-
 
   # --------------------------------------------------
   # 7. STANDARD AUTO SCALING POLICY
@@ -344,7 +330,6 @@ Resources:
         PredefinedMetricSpecification:
           PredefinedMetricType: ASGAverageCPUUtilization
         TargetValue: 50
-
 
   # --------------------------------------------------
   # 8. SNS NOTIFICATION TOPICS
@@ -374,7 +359,6 @@ Resources:
       Endpoint: !Ref AlertEmail
       TopicArn: !Ref ReportTopic
 
-
   # --------------------------------------------------
   # 9. LAMBDA IAM ROLE
   # --------------------------------------------------
@@ -389,16 +373,13 @@ Resources:
             Principal:
               Service: lambda.amazonaws.com
             Action: sts:AssumeRole
-
       ManagedPolicyArns:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-
       Policies:
         - PolicyName: AIDevAIOpsMonitoringAndBedrock
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-
               - Effect: Allow
                 Action:
                   - cloudwatch:GetMetricStatistics
@@ -421,7 +402,6 @@ Resources:
                 Resource:
                   - !Ref ReportTopic
 
-
   # --------------------------------------------------
   # 10. AIOPS LAMBDA FUNCTION
   # --------------------------------------------------
@@ -435,11 +415,9 @@ Resources:
       Role: !GetAtt AiopsRole.Arn
       Timeout: 60
       MemorySize: 256
-
       Code:
         S3Bucket: !Ref ArtifactBucket
         S3Key: !Ref LambdaS3Key
-
       Environment:
         Variables:
           BEDROCK_MODEL_ID: !Ref ModelId
@@ -447,7 +425,6 @@ Resources:
           ASG_NAME: !Ref Asg
           ALB_DIM: !GetAtt Alb.LoadBalancerFullName
           TARGET_GROUP_DIM: !GetAtt TargetGroup.TargetGroupFullName
-
 
   # --------------------------------------------------
   # 11. CONNECT SNS TO LAMBDA
@@ -468,7 +445,6 @@ Resources:
       TopicArn: !Ref AlarmTopic
       Protocol: lambda
       Endpoint: !GetAtt AiopsFunction.Arn
-
 
   # --------------------------------------------------
   # 12. CLOUDWATCH CPU ALARM
@@ -493,7 +469,6 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions:
         - !Ref AlarmTopic
-
 
   # --------------------------------------------------
   # 13. CLOUDWATCH APPLICATION HTTP 5XX ALARM
@@ -520,7 +495,6 @@ Resources:
       AlarmActions:
         - !Ref AlarmTopic
 
-
   # --------------------------------------------------
   # 14. CLOUDWATCH RESPONSE TIME ALARM
   # --------------------------------------------------
@@ -546,13 +520,11 @@ Resources:
       AlarmActions:
         - !Ref AlarmTopic
 
-
   # --------------------------------------------------
   # 15. OUTPUTS
   # --------------------------------------------------
 
 Outputs:
-
   AppUrl:
     Description: URL of the AIDev-AIOps Welcome application
     Value: !Sub http://${Alb.DNSName}

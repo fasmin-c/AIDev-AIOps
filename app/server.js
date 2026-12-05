@@ -27,17 +27,42 @@ app.get("/fault/error", (req, res) => {
 });
 
 // Generate a controlled burst of HTTP 500 responses
+
+// Generate a controlled burst of HTTP 500 responses through the ALB
 app.get("/fault/error-burst", async (req, res) => {
   const n = Math.min(Math.max(Number(req.query.n) || 10, 1), 20);
 
-  const results = await Promise.allSettled(
-    Array.from({ length: n }, () =>
-      fetch(`http://127.0.0.1:${PORT}/fault/error`)
-    )
-  );
+  const albUrl = process.env.ALARM_TEST_URL;
 
-  res.send(`Generated ${results.length} error requests`);
+  if (!albUrl) {
+    return res.status(500).send("ALARM_TEST_URL is not configured");
+  }
+
+  try {
+    const results = await Promise.allSettled(
+      Array.from({ length: n }, () =>
+        fetch(`${albUrl}/fault/error`, {
+          signal: AbortSignal.timeout(10000)
+        })
+      )
+    );
+
+    const successfulRequests = results.filter(
+      result => result.status === "fulfilled" &&
+        result.value.status === 500
+    ).length;
+
+    res.json({
+      requested: n,
+      http500Responses: successfulRequests,
+      failedRequests: n - successfulRequests
+    });
+  } catch (error) {
+    console.error("Error burst failed:", error);
+    res.status(500).send("Unable to complete error burst");
+  }
 });
+
 
 // Simulate high CPU usage for 120 seconds
 app.get("/fault/cpu", (req, res) => {
